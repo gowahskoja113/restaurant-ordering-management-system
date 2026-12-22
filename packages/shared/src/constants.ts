@@ -1,1 +1,1 @@
-export const APP_NAME = 'Restaurant Ordering'
+export const APP_NAME = 'ROMS'

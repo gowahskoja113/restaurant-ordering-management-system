@@ -1,0 +1,21 @@
+# Ghi đè mọi giá trị có thể đến từ apps/api/.env, để test không bao giờ chạm vào dịch vụ thật
+app:
+  jwt:
+    secret: test-secret-test-secret-test-secret-1234
+    expiration: 3600000
+  admin:
+    username: admin
+    password: Admin@123
+  seed:
+    demo-data: true
+  frontend-url: http://localhost:5173
+  cloudinary:
+    cloud-name: ""
+    api-key: ""
+    api-secret: ""
+  payos:
+    client-id: test-client
+    api-key: test-api-key
+    checksum-key: test-checksum-key
+    return-url: http://localhost:5173/payment/success
+    cancel-url: http://localhost:5173/payment/cancel
