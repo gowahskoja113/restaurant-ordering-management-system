@@ -1,0 +1,12 @@
+**/node_modules
+**/dist
+**/target
+**/.env
+**/.env.*
+!**/.env.example
+.git
+.cursor
+.idea
+.vscode
+docs
+apps/api

@@ -1,0 +1,121 @@
+# =============================================================================
+# Docker Compose cho Restaurant Ordering Management System (ROMS)
+#
+# Gồm 4 service:
+#   db       : SQL Server 2022 - nơi lưu dữ liệu
+#   db-init  : chạy 1 lần để tạo database "romsdb" (SQL Server không tự tạo DB)
+#   api      : backend Spring Boot (Java 21), build từ apps/api
+#   web      : frontend React/Vite, build ra file tĩnh rồi phục vụ bằng nginx
+#
+# Cách dùng nhanh:
+#   1. cp .env.example .env              (biến cho compose: mật khẩu SA, port...)
+#   2. cp apps/api/.env.example apps/api/.env   (điền JWT_SECRET, Cloudinary, PayOS...)
+#   3. docker compose up -d --build
+#   4. Mở http://localhost:5173 (web) và http://localhost:8080 (api)
+#
+# Biến dạng ${TEN:-mac_dinh} được lấy từ file .env ở thư mục gốc;
+# nếu không có thì dùng giá trị sau dấu ":-".
+# =============================================================================
+
+name: roms
+
+services:
+  # ---------------------------------------------------------------------------
+  # Database: Microsoft SQL Server 2022
+  # ---------------------------------------------------------------------------
+  db:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    container_name: roms-db
+    environment:
+      ACCEPT_EULA: "Y"                              # Bắt buộc: đồng ý license của Microsoft
+      MSSQL_PID: Developer                          # Bản Developer miễn phí, đủ tính năng
+      MSSQL_SA_PASSWORD: ${DB_PASSWORD:?Cần đặt DB_PASSWORD trong file .env}
+    ports:
+      - "${DB_PORT:-1433}:1433"                     # host:container - để kết nối bằng SSMS/DBeaver
+    volumes:
+      - mssql-data:/var/opt/mssql                   # Giữ dữ liệu khi container bị xoá/tạo lại
+    healthcheck:
+      # Container chỉ được coi là "healthy" khi đăng nhập SQL được.
+      # "$$" để compose không thay biến, giữ nguyên "$" cho shell trong container.
+      test: /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "$$MSSQL_SA_PASSWORD" -C -Q "SELECT 1" -b -o /dev/null
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    restart: unless-stopped
+
+  # ---------------------------------------------------------------------------
+  # Tạo database nếu chưa có, chạy xong thì tự thoát (không restart)
+  # ---------------------------------------------------------------------------
+  db-init:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    container_name: roms-db-init
+    depends_on:
+      db:
+        condition: service_healthy                  # Đợi SQL Server sẵn sàng mới chạy
+    environment:
+      MSSQL_SA_PASSWORD: ${DB_PASSWORD}
+      DB_NAME: ${DB_NAME:-romsdb}
+    entrypoint:
+      - /bin/bash
+      - -c
+      - >
+        /opt/mssql-tools18/bin/sqlcmd -S db -U sa -P "$$MSSQL_SA_PASSWORD" -C -b
+        -Q "IF DB_ID('$$DB_NAME') IS NULL BEGIN CREATE DATABASE [$$DB_NAME]; ALTER DATABASE [$$DB_NAME] SET READ_COMMITTED_SNAPSHOT ON; END"
+        && echo "Database $$DB_NAME OK"
+    restart: "no"
+
+  # ---------------------------------------------------------------------------
+  # Backend: Spring Boot
+  # ---------------------------------------------------------------------------
+  api:
+    build:
+      context: ./apps/api                           # Thư mục chứa source + Dockerfile
+      dockerfile: Dockerfile
+    container_name: roms-api
+    depends_on:
+      db-init:
+        condition: service_completed_successfully   # Chỉ chạy khi DB đã được tạo xong
+    env_file:
+      # Nạp JWT_SECRET, CLOUDINARY_*, PAYOS_*... từ file .env của api.
+      # required: false => không có file cũng không lỗi (nhưng JWT_SECRET là bắt buộc với app).
+      - path: ./apps/api/.env
+        required: false
+    environment:
+      # Các biến dưới đây GHI ĐÈ giá trị trong apps/api/.env,
+      # vì trong Docker, DB nằm ở host "db" chứ không phải "localhost".
+      SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-dev}
+      DB_URL: jdbc:sqlserver://db:1433;databaseName=${DB_NAME:-romsdb};encrypt=true;trustServerCertificate=true
+      DB_USERNAME: sa
+      DB_PASSWORD: ${DB_PASSWORD}
+      # Khai báo trực tiếp datasource để không phụ thuộc file application-dev.yaml
+      # (file này bị .gitignore nên máy khác có thể không có).
+      SPRING_DATASOURCE_URL: jdbc:sqlserver://db:1433;databaseName=${DB_NAME:-romsdb};encrypt=true;trustServerCertificate=true
+      SPRING_DATASOURCE_USERNAME: sa
+      SPRING_DATASOURCE_PASSWORD: ${DB_PASSWORD}
+      SPRING_JPA_HIBERNATE_DDL_AUTO: validate                  # Bảng do Flyway tạo (db/migration), Hibernate chỉ kiểm tra
+      # Địa chỉ web mà trình duyệt/điện thoại mở: dùng cho link trong mã QR, CORS, WebSocket, PayOS.
+      FRONTEND_URL: ${FRONTEND_URL:-http://localhost:${WEB_PORT:-5173}}
+      SEED_DEMO_DATA: ${SEED_DEMO_DATA:-false}                 # true: tạo menu, bàn, nhân viên mẫu
+    ports:
+      - "${API_PORT:-8080}:8080"
+    restart: unless-stopped
+
+  # ---------------------------------------------------------------------------
+  # Frontend: React + Vite, build tĩnh rồi phục vụ bằng nginx
+  # ---------------------------------------------------------------------------
+  web:
+    build:
+      context: .                                    # Build từ thư mục gốc vì dùng npm workspaces
+      dockerfile: apps/web/Dockerfile               # (cần package-lock.json + packages/shared)
+    container_name: roms-web
+    depends_on:
+      - api
+    ports:
+      - "${WEB_PORT:-5173}:80"                      # nginx trong container chạy ở port 80
+    restart: unless-stopped
+
+# Named volume do Docker quản lý - dữ liệu DB nằm ở đây.
+# Xoá hẳn dữ liệu: docker compose down -v
+volumes:
+  mssql-data:
